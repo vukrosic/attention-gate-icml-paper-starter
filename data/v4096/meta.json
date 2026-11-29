@@ -1,0 +1,18 @@
+{
+ "source": "karpathy/fineweb-edu-100b-shuffle",
+ "revision": "4c8f30d6756da75362432a4d5569e1b229263b71",
+ "shard_sha256": "6a3450ea745ee6b6830c09819c0f2c72682eba443022de595bcb50ceb3092c22",
+ "vocab": 4096,
+ "val": {
+  "tokens": 594898,
+  "docs": 512,
+  "utf8_bytes": 2059405,
+  "bytes_per_token": 3.4618
+ },
+ "train": {
+  "tokens": 73567382,
+  "docs": 52736,
+  "utf8_bytes": 252678435,
+  "bytes_per_token": 3.4347
+ }
+}

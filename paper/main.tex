@@ -1,0 +1,359 @@
+% When One Word Is Enough to Predict the Next Word, Attention Can Be Turned Down
+% Build: sh build.sh   (latexmk + pdflatex, writes ../PAPER.pdf)
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage[table]{xcolor}
+\usepackage{graphicx}
+\usepackage{afterpage}
+\usepackage{fnpos}
+\makeFNabove
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{capt-of}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\newcommand{\theHalgorithm}{\arabic{algorithm}}
+\usepackage[preprint]{icml2026}
+\usepackage{amsmath,amssymb}
+\graphicspath{{../figs/}}
+\renewcommand{\tabularxcolumn}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{R}[1]{>{\raggedright\arraybackslash}p{#1}}
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.6}\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.75}\renewcommand{\dbltopfraction}{0.9}\renewcommand{\dblfloatpagefraction}{0.75}
+\setcounter{topnumber}{3}\setcounter{dbltopnumber}{2}\setcounter{totalnumber}{5}
+\setlist[itemize]{leftmargin=1.2em,itemsep=2pt,topsep=3pt,parsep=0pt}
+\setlist[enumerate]{leftmargin=1.5em,itemsep=2pt,topsep=3pt,parsep=0pt}
+
+\newcommand{\rowline}{\arrayrulecolor{black!25}\specialrule{0.3pt}{2.5pt}{2.5pt}\arrayrulecolor{black}}
+\newsavebox{\teaserbox}
+
+\icmltitlerunning{When One Word Is Enough to Predict the Next Word}
+
+\renewcommand{\today}{November 29, 2026}
+\begin{document}
+\twocolumn[
+  \icmltitle{When One Word Is Enough to Predict the Next Word,\\ Turning Attention Down Lowers the Loss}
+  \begin{icmlauthorlist}
+    \icmlauthor{Vuk Rosi\'c}{ars}
+  \end{icmlauthorlist}
+  \icmlaffiliation{ars}{Independent researcher}
+  \icmlcorrespondingauthor{Vuk Rosi\'c}{vukrosic1@gmail.com, Discord: jensen404}
+  \vskip 0.3in
+]
+\printAffiliationsAndNotice{}
+
+\sbox{\teaserbox}{\begin{minipage}{\textwidth}\centering\vspace{4pt}
+  \includegraphics[width=\textwidth]{fig1_main}
+  \captionof{figure}{A fixed per-word offset on the attention output gate. ``Loss drop'' is the validation loss of a model with no gate minus that of the gated model, in nats; higher is better. The standard gate (blue) is the learned sigmoid gate of \citet{qiu2025}. The offset (orange) adds $\log\frac{v}{1-v}$ with $v=\exp(-W/2)$ to the gate's input, where $W$ is how much the current word alone lowers the loss of the next token, counted on the training text. It adds no weights. A ``loud start'' is the PyTorch default initialisation, where attention outputs start large. (a) Nine settings with 60k to 558k parameters. (b) Models of width 32 trained for 250 steps: the offset's lead over the standard gate grows from 0.00 nats at 2 layers to 0.06 nats at 8 layers.}
+  \label{fig:main}
+\end{minipage}}
+\begin{figure}[b]
+\makebox[\columnwidth][l]{\usebox{\teaserbox}}
+\end{figure}
+\afterpage{\begin{figure}[b]\rule{0pt}{\dimexpr\ht\teaserbox+\dp\teaserbox\relax}\end{figure}}
+
+\begin{abstract}
+Gated attention multiplies each attention output by a learned sigmoid gate. We find that in small language models trained with Muon this gate is set almost entirely by the current word: the word explains 91\% to 100\% of how the gate varies across positions. The volume it learns for a word follows one count, $W$: how much that word alone lowers the loss of the next token, from bigram statistics. Words with high $W$, such as the first piece of a split word, get little attention. We turn this into a fixed offset with no new weights, $\exp(-W/2)$, added to the gate's input. Across nine small-scale settings (60k to 558k parameters) it lowers validation loss by 0.041 nats on average, against 0.025 for the standard gate, and its lead grows with depth, from 0.00 at 2 layers to 0.06 at 8. A logit-lens probe shows why: after high-$W$ words the prediction is ready by layer 2, while after low-$W$ words it forms late from context. Counting the previous word too halves the gain. All models are under one million parameters.
+\end{abstract}
+
+\section{Introduction}
+
+Gated attention multiplies the output of each attention layer by a sigmoid gate computed from the layer's input \citep{qiu2025}. It lowers the loss, removes attention sinks and lets larger learning rates train stably, and it is used in recent open models. The usual explanation is that the gate adds a non-linearity and makes attention sparse. That explanation does not say what the gate decides, position by position.
+
+We look at what the gate decides in small transformers trained with Muon \citep{jordan2024muon}, and find a simple answer. The gate is mostly a volume knob set by the current word. A word such as `` con'', the first piece of ``conference'' or ``control'', nearly fixes the next piece, so the model needs little from the context; its gate is low. A word-end piece such as ``ment'' says little about what follows, so the model needs context; its gate is high. One count measures this. For a word $w$,
+\begin{equation}
+W(w) \;=\; \underbrace{\mathbb{E}\!\left[-\log p(y)\right]}_{\text{unigram loss}} \;-\; \underbrace{\mathbb{E}\!\left[-\log p(y \mid w)\right]}_{\text{bigram loss}},
+\label{eq:W}
+\end{equation}
+where $y$ is the token after $w$ and both losses are averaged over the places where $w$ occurs. $W$ is high when the word alone predicts its successor. For example, $W(\text{`` con''})$ is high and $W(\text{``ment''})$ is low.
+
+We then use the count directly. The standard gate computes $g = \sigma(z)$ from its learned input $z$. We add a fixed offset that depends only on the current word $w$:
+\begin{equation}
+g \;=\; \sigma\!\left(z + \log\frac{v(w)}{1-v(w)}\right), \qquad v(w) = e^{-W(w)/2}.
+\label{eq:offset}
+\end{equation}
+The offset is a table of one number per vocabulary entry, computed once from training-text counts and frozen. It adds no weights and no compute beyond a table lookup. $e^{-W}$ is the bigram perplexity after $w$ divided by the unigram perplexity, so $v(w)$ is the square root of the share of next-token uncertainty that the word leaves for the context to resolve.
+
+The paper is for anyone who trains small language models with gated attention and wants a free gain. It makes four claims.
+\begin{enumerate}
+\item \textbf{The learned gate is a per-word volume that falls with $W$.} The current word explains 91\% to 100\% of the gate's variation, and a lookup table of one number per word per layer does as well as the gate (Section~\ref{sec:volume}).
+\item \textbf{A fixed offset from counts beats the learned gate, more so in deeper models.} Mean gain 0.041 nats over nine settings against 0.025 for the gate. The lead grows with depth and holds on top of value embeddings (Section~\ref{sec:offset}).
+\item \textbf{The offset splits the work by word.} After high-$W$ words the next-token prediction is ready by layer 2; after low-$W$ words it forms late. A trained model loses 0.39 nats when the per-word volumes are replaced by a constant (Section~\ref{sec:why}).
+\item \textbf{It must be the current word alone.} A trigram count, which also uses the previous word, halves the gain, and shuffling the table across words makes it worse than a constant (Section~\ref{sec:bigram}).
+\end{enumerate}
+
+\makeFNbelow
+\section{Setup}
+\label{sec:setup}
+
+\textbf{Models.} Decoder-only transformers with pre-norm RMSNorm, rotary position encoding, QK-norm, SwiGLU blocks, four heads and tied input and output tables. Depth is 2 to 8 layers and width 32 to 128, which gives 60k to 558k parameters. Muon \citep{jordan2024muon} updates the matrices inside the blocks at learning rate 0.01, and Adam updates the word table at 0.03 and the norms at 0.003. The schedule warms up over the first 10\% of steps and decays linearly over the last 20\%.
+
+\textbf{Data.} A 1.77M-token slice of FineWeb \citep{penedo2024fineweb} with a 1,024-entry BPE vocabulary, 16 sequences of 64 tokens per step, for 150 to 800 steps (0.15M to 0.82M tokens). One setting uses a 4,096-entry vocabulary on a 74M-token FineWeb-Edu slice, and one uses context 256 at 4 sequences per step. Validation loss is measured on a fixed set of 16,384 held-out tokens, the same for every run.
+
+\textbf{Starts.} Most runs start every matrix with standard deviation 0.02 (the GPT-2 start). Two settings use the PyTorch default start, under which attention outputs begin large; we call it the loud start. The gate's effect differs between the two (Section~\ref{sec:offset}).
+
+\textbf{Gates.} The standard gate follows \citet{qiu2025}: a sigmoid of a learned linear map of the normalised layer input, one value per channel, applied to the attention output before the output projection. Its matrix is trained by Muon with the other matrices. The offset of Equation~\ref{eq:offset} is added inside the sigmoid of every layer.
+
+\textbf{The table.} $W$ is computed from training data only. Bigram counts come from the first 90\% of the training split, with add-$\lambda$ smoothing toward the unigram distribution ($\lambda=5$). The two losses of Equation~\ref{eq:W} are averaged on the last 10\%. Words seen fewer than five times there get the mean $W$. The table is clipped to $[0.001, 0.999]$. Building it takes a few seconds.
+
+\textbf{Settings and scale.} Table~\ref{tab:settings} in the appendix lists the nine settings. Every run takes under 14 seconds on a laptop CPU. The settings vary depth, width, training length, start, context and vocabulary, so each claim is checked on several axes, but every model is small. Section~\ref{sec:limits} states what this does not cover.
+
+\section{The gate is a per-word volume}
+\label{sec:volume}
+
+\textbf{The word sets the gate.} For each trained model we take the gate's mean value at each position, average it per current word on half the validation text, and use these per-word means to predict the gate on the other half. The held-out share of the gate's variation explained by the word is 0.96 to 1.00 in 2-layer models, 0.91 to 0.99 in 4-layer models and 0.93 to 0.98 in 8-layer models, with the loud start included. The position in the sequence explains none of it. Longer training makes the gate more word-driven, not less: 0.96 at 150 steps and 0.99 at 800 steps in the second layer of a 2-layer model.
+
+\textbf{A table does the gate's job.} If the word sets the gate, a lookup table should replace it. We give each layer a table of one learned volume per vocabulary entry, passed through a sigmoid, and drop the gate's matrix. Over eight settings the table lowers the loss by 0.032 nats on average and the standard gate by 0.026. The table matches or beats the gate in five settings and is within 0.007 in the other three. The table costs one number per word per layer, the gate a $d\times d$ matrix per layer.
+
+\textbf{The volume falls with $W$.} Figure~\ref{fig:law} plots the learned volume against $W$ for three models. It falls from about 0.62 for words with low $W$ to about 0.30 for words with high $W$, and the three curves agree. Across the 837 words seen at least 200 times, $W$ is the strongest single predictor of the learned volume (rank correlation $-0.46$ to $-0.82$ per layer). Next-token entropy (rank $+0.12$ to $+0.60$) and the word's own surprisal ($-0.30$ to $-0.60$) are weaker, and surprisal adds nothing to a fit once $W$ and a word-start flag are in. Word-start pieces get lower volumes (0.35 on average) than inside-word pieces (0.54 to 0.61), as their $W$ is higher. The standard gate learns the same pattern over training: the rank correlation between its per-word mean and $W$ moves from $-0.06$ at 150 steps to $-0.65$ at 800 steps.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig2_law}
+\caption{The learned volume falls with $W$. Each line is one model with a learned table of one volume per word per layer, averaged over layers. Words are put into ten bins by $W$ (Equation~\ref{eq:W}); each point is the bin's mean volume. Words seen fewer than 200 times are left out.}
+\label{fig:law}
+\end{figure}
+
+\section{A fixed offset from counts}
+\label{sec:offset}
+
+If the gate spends training learning a function of $W$, we can hand it that function at the start. Equation~\ref{eq:offset} adds a fixed per-word offset to the standard gate. The gate keeps its matrix and can still respond to context. The offset only moves its default up or down for each word.
+
+\textbf{Main result.} Table~\ref{tab:main} and Figure~\ref{fig:main}a give the gain in nine settings. The offset lowers the loss by 0.041 nats on average, the standard gate by 0.025. The offset leads by 0.02 to 0.06 nats in the 8-layer settings and with the 4,096-word vocabulary, by 0.007 to 0.012 nats in four settings, and trails by 0.004 to 0.005 nats in two. Differences below about 0.01 nats are within the variation we see when one detail of the table changes (Appendix~\ref{app:variants}), so we read those six settings as ties.
+
+\begin{table}[t]
+\caption{Loss drop against a model with no gate, in nats, in the nine settings. ``Lead'' is the offset's gain minus the standard gate's gain. $L$ is the number of layers and $d$ the width.}
+\label{tab:main}
+\centering
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Setting} & \textbf{Gate} & \textbf{Gate + offset} & \textbf{Lead} \\
+\midrule
+$L$2 $d$64, 450 steps & 0.038 & 0.034 & $-0.004$ \\ \rowline
+$L$4 $d$32, 450 steps & 0.025 & 0.033 & $+0.008$ \\ \rowline
+$L$2 $d$32, 800 steps & 0.027 & 0.039 & $+0.012$ \\ \rowline
+$L$2 $d$128, 250 steps & 0.024 & 0.031 & $+0.007$ \\ \rowline
+$L$8 $d$32, 250 steps & 0.010 & 0.068 & $+0.058$ \\ \rowline
+$L$8 $d$32, loud, 150 steps & 0.066 & 0.088 & $+0.022$ \\ \rowline
+$L$4 $d$64, loud, 150 steps & 0.014 & 0.009 & $-0.005$ \\ \rowline
+$L$2 $d$32, context 256 & 0.004 & 0.011 & $+0.007$ \\ \rowline
+$L$2 $d$64, vocabulary 4,096 & 0.019 & 0.054 & $+0.035$ \\
+\midrule
+\textbf{Mean} & \textbf{0.025} & \textbf{0.041} & $\mathbf{+0.016}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Depth.} The clearest trend is depth (Figure~\ref{fig:main}b, Table~\ref{tab:depth}). At width 32 and 250 steps the offset's lead over the gate is 0.001, 0.022, 0.020 and 0.058 nats at 2, 4, 6 and 8 layers. A 2-layer model has little room to split the work between early and late layers, which is what the offset arranges (Section~\ref{sec:why}). The standard gate alone barely helps the 8-layer model (0.010), while the offset gives 0.068.
+
+\begin{table}[t]
+\caption{Loss drop against no gate by depth (width 32, 250 steps), in nats.}
+\label{tab:depth}
+\centering
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Layers} & \textbf{2} & \textbf{4} & \textbf{6} & \textbf{8} \\
+\midrule
+Standard gate & $-0.002$ & 0.018 & 0.005 & 0.010 \\ \rowline
+Gate + offset & $-0.001$ & 0.040 & 0.025 & 0.068 \\ \rowline
+Lead of the offset & $+0.001$ & $+0.022$ & $+0.020$ & $+0.058$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Vocabulary.} With 4,096 words the lead is 0.035 nats, against $-0.004$ for the same model with 1,024 words. A larger vocabulary has more whole words and more pieces that fix their successor, so $W$ spreads wider and the table has more to say.
+
+\textbf{Training length.} In the 2-layer width-32 model the offset ties the gate up to 400 steps (leads of $+0.001$, $-0.005$ and $-0.002$ nats at 250, 300 and 400 steps) and leads by 0.015 and 0.012 nats at 600 and 800 steps. In 4-layer models a learned table catches up with a frozen table by about 450 steps, but the offset, which keeps the gate's matrix, does not fade over the same range (Appendix~\ref{app:variants}).
+
+\textbf{With value embeddings.} Value embeddings add a learned per-word vector to the attention values of each layer \citep{moddednanogpt}; they are the strongest per-word addition to attention we know of in this kind of model, so they could already carry what the offset gives. Table~\ref{tab:ve} trains each model with value embeddings and measures the gain over that stronger base. The standard gate adds 0.005 to 0.042 nats on top of value embeddings, the offset 0.020 to 0.051. As before, the lead is largest at 8 layers (+0.046) and absent at 2 layers.
+
+\begin{table}[t]
+\caption{Loss drop over a model with value embeddings and no gate, in nats.}
+\label{tab:ve}
+\centering
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Setting} & \textbf{Gate} & \textbf{Gate + offset} & \textbf{Lead} \\
+\midrule
+$L$8 $d$32, 250 steps & 0.005 & 0.051 & $+0.046$ \\ \rowline
+$L$4 $d$32, 450 steps & 0.009 & 0.020 & $+0.011$ \\ \rowline
+$L$2 $d$64, 450 steps & 0.042 & 0.040 & $-0.002$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Exponent.} We tried two exponents, $e^{-W}$ and $e^{-W/2}$, and report the second because it had no setting where it fell far behind the gate. A random search over 23 related formulas (Section~\ref{sec:bigram}) found that the exponent changes the gain by less than 0.015 nats between $1/2$ and 2. A version fitted to one learned table, with an extra term for word-start pieces, gave a mean gain of 0.049 nats but used $W$ measured on the validation text, so we report it only in Appendix~\ref{app:variants}.
+
+\textbf{Cost.} The table has one number per vocabulary entry and is shared by all layers. Building it needs one pass of bigram counting over the training text. At run time it is one table lookup and one addition per gate.
+
+\section{Why it helps: the work is split by word}
+\label{sec:why}
+
+The probes in this section use the simplest form of the idea: the gate is the frozen per-word volume alone, with no matrix, in an 8-layer width-32 model trained for 250 steps. This isolates the effect of the per-word volume. The table here is the version fitted to the learned table (Appendix~\ref{app:variants}), with volumes between 0.01 and 0.90.
+
+\textbf{Where each prediction forms.} We read the next-token prediction out of the residual stream at each layer through the tied word table (the logit lens, \citealp{nostalgebraist2020}) and measure its loss. Figure~\ref{fig:lens} shows the change against the model without a gate, for words in the top and bottom thirds of $W$. For high-$W$ words, the read-out with the per-word volume is better from layer 2 onward (0.32, 0.30 and 0.24 nats better at the inputs of layers 2, 3 and 4). The word table itself already points to the next token (0.74 nats better at the input). For low-$W$ words, the read-out is worse in the middle layers, by up to 0.98 nats, and better at the end. The standard gate does the second part but not the first: its read-out for high-$W$ words is worse than the base in layers 1 to 3.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig3_lens}
+\caption{Where the prediction forms. The next-token loss of a read-out through the word table at each layer input, as a drop against the model with no gate (higher is better). ``High $W$'' and ``low $W$'' are the top and bottom thirds of positions by the current word's $W$. 8 layers, width 32, 250 steps.}
+\label{fig:lens}
+\end{figure}
+
+The picture is a split of labour. After a word that predicts its successor, attention is turned down, the residual stream keeps the word, and the first two layers turn it into the prediction. After a word that says little, attention is turned up and the middle layers gather context; the read-out there is worse because the residual is busy with context, and it becomes better than the base by the last layer. The residual stream also stops looking like the current word sooner for high-$W$ words: the share of positions whose residual is still nearest to the current word in the word table falls to 0.35 at the input of layer 2, against 0.63 for low-$W$ words and 0.66 for high-$W$ words under the standard gate.
+
+\textbf{Which words gain.} Per token, the gain is largest for the highest-$W$ words (0.144 nats in the top eighth of $W$) but positive in all eight bins of $W$ (0.037 to 0.144 nats). The method does not trade one kind of word against the other.
+
+\textbf{The trained model depends on the split.} We train with the per-word volume and then, with the weights fixed, replace the volume table at test time (Table~\ref{tab:swap}). With a constant table of the same mean the loss rises by 0.39 nats, with the table shuffled across words by 0.69 nats, and with every gate fully open by 1.12 nats. A model trained with a constant gate barely notices the per-word or shuffled tables (at most 0.02 nats) and loses 0.20 nats when every gate is opened. The weights are built around the per-word split; it is not only a faster route to the same network.
+
+\begin{table}[t]
+\caption{Test-time swap of the volume table, validation loss in nats. Each row is one trained model; each column is the table used at test time. 8 layers, width 32, 250 steps.}
+\label{tab:swap}
+\centering
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Trained with} & \textbf{Per-word} & \textbf{Constant} & \textbf{Shuffled} & \textbf{All open} \\
+\midrule
+Per-word volume & 4.681 & 5.067 & 5.370 & 5.803 \\ \rowline
+Constant volume & 4.738 & 4.732 & 4.751 & 4.932 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{It must be the current word alone}
+\label{sec:bigram}
+
+If the mechanism is right, the volume should depend on what the current word alone says about the next token. A word whose successor is fixed only once the previous word is known still needs attention, because attention is how the previous word gets in. So a count that already includes the previous word should help less.
+
+We test this with a random search over 23 offset tables of the form $v = e^{-k\,s(w)}\cdot c^{[w\text{ starts a word}]}$, with $k$ from 0.5 to 2, $c$ from 0.5 to 1.5, the offset in all layers, the first half or all but the last, and four statistics $s$: the bigram gain $W$; $W$ divided by the unigram loss; the unigram loss minus the next-token entropy given $w$; and the trigram gain, which uses the pair (previous word, $w$). Figure~\ref{fig:search} shows the result in 4-layer and 6-layer models. The three bigram statistics give 0.025 to 0.058 nats. The trigram statistic gives 0.022 to 0.039 at 4 layers and 0.020 to 0.023 at 6 layers, about half of what $W$ gives there (0.038 to 0.041). Within $W$, the exponent and the word-start factor change the gain by less than 0.015 nats, so the formula needs no tuning.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig4_search}
+\caption{Random search over offset formulas. Each dot is one table, scored as the loss drop against no gate after 250 steps at width 32. ``Bigram'': $W$. ``Bigram / unigram'': $W$ divided by the unigram loss. ``Entropy form'': unigram loss minus the next-token entropy given the word. ``Trigram'': the same gain computed from the previous word and the current word together.}
+\label{fig:search}
+\end{figure}
+
+Two controls show that the content of the table matters, not its mean. In the 8-layer model, a constant offset with the same mean volume as the fitted table gives 0.034 nats and the per-word table 0.073. The same table shuffled across words gives 0.020, below the constant: wrong volumes on the wrong words hurt.
+
+\section{Limits}
+\label{sec:limits}
+
+\textbf{Scale.} Every model has under one million parameters and sees under one million tokens. The trends we see point the right way for larger models: the lead grows with depth from 2 to 8 layers and with vocabulary from 1,024 to 4,096 words, and does not shrink with width from 32 to 128 or with training from 250 to 800 steps. But these are trends inside a small range, and we have not tested a model with more than 8 layers, a width above 128 or more than 0.82M training tokens.
+
+\textbf{Small differences.} Changing how rare words are handled in the table moved single results by up to 0.011 nats (Appendix~\ref{app:variants}). The leads of 0.02 to 0.06 nats in the deep and large-vocabulary settings are well above this; the leads in the 2-layer settings are not.
+
+\textbf{Where $W$ was measured.} The main results use $W$ from the training split only. The mechanism probes of Section~\ref{sec:why}, the random search of Section~\ref{sec:bigram} and the fitted-law variants used $W$ measured on the validation text; the train-only table gives a mean gain within 0.004 nats of the validation-text table (0.041 vs 0.045), so we do not expect this to change those results.
+
+\textbf{Context.} Context length was 64 tokens in most runs and 256 in one. Longer contexts give attention more to fetch, which may move the best volumes up.
+
+\textbf{Other gates and optimizers.} We test the elementwise output gate of \citet{qiu2025} with Muon. Gates on the values \citep{bu2025vga, wang2026abstention} and other optimizers are not tested.
+
+\section{Related work}
+
+\textbf{Gated attention.} \citet{qiu2025} compare many gate positions and forms and find the elementwise output gate from the layer input works best; they credit a non-linearity after the value and output maps and sparse, query-dependent gating. We add what the gate decides: mostly a per-word volume. \citet{bu2025vga} gate attention by a function of the value vectors to remove attention sinks. \citet{wang2026abstention} separate gate gains into abstention and noise filtering and report that token identity explains most of the variance of their value gates. Our gate is a different one (the output gate), and we tie its volume to a count that can be computed before training.
+
+\textbf{N-gram statistics in transformers.} \citet{nguyen2024ngram} show that transformer predictions follow simple n-gram rules more closely when the context is short, and move away from them as context grows. Engram \citep{cheng2026engram} adds hashed n-gram memory to the residual stream with a context gate, and COUNT \citep{magnusson2026count} stores n-gram counts outside the model and reads them during training. Both add n-gram information to the model's input or output. We use the counts for a different purpose: to set how much attention each word receives.
+
+\textbf{Per-word additions to attention.} Value embeddings \citep{moddednanogpt} add a learned per-word vector to the attention values in each layer. The offset is complementary: it survives on top of them in deep models (Table~\ref{tab:ve}).
+
+\section{Conclusion}
+
+In small transformers trained with Muon, the attention output gate learns one thing above all: how much attention to give after each word, lower when the word already predicts what follows. A fixed per-word offset $\log\frac{v}{1-v}$ with $v=e^{-W/2}$, computed from bigram counts, gives the gate this volume from step 0. It costs no weights, beats the learned gate on average over nine settings, and helps more as models get deeper and the vocabulary grows. The trained model splits its work by word, and the split must come from the current word alone. The first test still missing is a deeper and wider model trained on more tokens.
+
+\begin{thebibliography}{10}\small
+\bibitem[Bu et al.(2025)]{bu2025vga} Bu, R., Zhong, H., Chen, W., and Li, Y. Value-state gated attention for mitigating extreme-token phenomena in transformers. arXiv:2510.09017, 2025.
+
+\bibitem[Cheng et al.(2026)]{cheng2026engram} Cheng, X., Zeng, W., Dai, D., Chen, Q., Wang, B., Xie, Z., Huang, K., Yu, X., Hao, Z., Li, Y., Zhang, H., Zhang, H., Zhao, D., and Liang, W. Conditional memory via scalable lookup: a new axis of sparsity for large language models. arXiv:2601.07372, 2026.
+
+\bibitem[Jordan et al.(2024a)]{jordan2024muon} Jordan, K., Jin, Y., Boza, V., You, J., Cesista, F., Newhouse, L., and Bernstein, J. Muon: an optimizer for hidden layers in neural networks. \url{https://kellerjordan.github.io/posts/muon/}, 2024.
+
+\bibitem[Jordan et al.(2024b)]{moddednanogpt} Jordan, K. et al. modded-nanogpt: speedrunning the NanoGPT baseline. \url{https://github.com/KellerJordan/modded-nanogpt}, 2024.
+
+\bibitem[Magnusson et al.(2026)]{magnusson2026count} Magnusson, I., Smith, N.~A., and Koh, P.~W. The COUNT: counting n-grams unlocks scaling on host memory and training-free adaptation. arXiv:2610.20456, 2026.
+
+\bibitem[Nguyen(2024)]{nguyen2024ngram} Nguyen, T. Understanding transformers via n-gram statistics. In \textit{Advances in Neural Information Processing Systems}, 2024. arXiv:2407.12034.
+
+\bibitem[nostalgebraist(2020)]{nostalgebraist2020} nostalgebraist. Interpreting GPT: the logit lens. \url{https://www.lesswrong.com/posts/AcKRB8wDpdaN6v6ru}, 2020.
+
+\bibitem[Penedo et al.(2024)]{penedo2024fineweb} Penedo, G., Kydl\'i\v{c}ek, H., Ben allal, L., Lozhkov, A., Mitchell, M., Raffel, C., Von Werra, L., and Wolf, T. The FineWeb datasets: decanting the web for the finest text data at scale. arXiv:2406.17557, 2024.
+
+\bibitem[Qiu et al.(2025)]{qiu2025} Qiu, Z., Wang, Z., Zheng, B., Huang, Z., Wen, K., Yang, S., Men, R., Yu, L., Huang, F., Huang, S., Liu, D., Zhou, J., and Lin, J. Gated attention for large language models: non-linearity, sparsity, and attention-sink-free. In \textit{Advances in Neural Information Processing Systems}, 2025. arXiv:2505.06708.
+
+\bibitem[Wang(2026)]{wang2026abstention} Wang, R.~Z. Abstention and noise filtering: two missing primitives of softmax attention. arXiv:2609.22005, 2026.
+
+\end{thebibliography}
+
+\newpage
+\appendix
+\onecolumn
+\raggedbottom
+
+\section{Settings}
+\label{app:settings}
+
+\begin{table}[h]
+\caption{The nine settings. Tokens are training tokens. ``Quiet'' is the GPT-2 start (standard deviation 0.02 for every matrix); ``loud'' is the PyTorch default start. All runs use Muon at 0.01 on block matrices (0.02 in the 4-layer loud setting), Adam on the word table at 0.03 (0.1 with the loud start) and on norms at 0.003, and the schedule of Section~\ref{sec:setup}.}
+\label{tab:settings}
+\centering
+\small
+\begin{tabular}{@{}lrrrrrrl@{}}
+\toprule
+\textbf{Setting} & \textbf{Layers} & \textbf{Width} & \textbf{Parameters} & \textbf{Steps} & \textbf{Context} & \textbf{Tokens} & \textbf{Start} \\
+\midrule
+$L$2 $d$64, 450 steps & 2 & 64 & 172k & 450 & 64 & 0.46M & quiet \\ \rowline
+$L$4 $d$32, 450 steps & 4 & 32 & 86k & 450 & 64 & 0.46M & quiet \\ \rowline
+$L$2 $d$32, 800 steps & 2 & 32 & 60k & 800 & 64 & 0.82M & quiet \\ \rowline
+$L$2 $d$128, 250 steps & 2 & 128 & 558k & 250 & 64 & 0.26M & quiet \\ \rowline
+$L$8 $d$32, 250 steps & 8 & 32 & 140k & 250 & 64 & 0.26M & quiet \\ \rowline
+$L$8 $d$32, loud, 150 steps & 8 & 32 & 140k & 150 & 64 & 0.15M & loud \\ \rowline
+$L$4 $d$64, loud, 150 steps & 4 & 64 & 279k & 150 & 64 & 0.15M & loud \\ \rowline
+$L$2 $d$32, context 256 & 2 & 32 & 60k & 450 & 256 & 0.46M & quiet \\ \rowline
+$L$2 $d$64, vocabulary 4,096 & 2 & 64 & 369k & 450 & 64 & 0.46M & quiet \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Variants of the table}
+\label{app:variants}
+
+Table~\ref{tab:variants} gives every table we ran in the nine settings. The fitted law is $\mathrm{logit}\,v = 0.78 - 0.60\,W - 1.12\,[w\text{ starts a word}]$, fitted once to the learned table of the 2-layer width-64 model and reused unchanged in every setting, including the 4,096-word vocabulary. The frozen law and the next three offset columns use $W$ measured on the validation text; the last two use $W$ from the training split only (Section~\ref{sec:setup}), and differ only in how words rare in the held-out part are handled. The main text reports the last column.
+
+\begin{table}[h]
+\caption{Loss drop against no gate, in nats, for each table added as an offset to the standard gate. ``Frozen law'' replaces the gate by the fitted table instead of adding to it. ``Constant'' has the fitted table's mean volume (0.36) for every word. A dash means not run.}
+\label{tab:variants}
+\centering
+\small
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+& & & \multicolumn{4}{c}{\textbf{$W$ from validation text}} & \multicolumn{2}{c}{\textbf{$W$ from training text}} \\
+\cmidrule(lr){4-7}\cmidrule(l){8-9}
+\textbf{Setting} & \textbf{Gate} & \textbf{Constant} & \textbf{Frozen law} & \textbf{Fitted law} & $e^{-W}$ & $e^{-W/2}$ & \textbf{Rare: $W{=}0$} & \textbf{Rare: mean $W$} \\
+\midrule
+$L$2 $d$64, 450 & 0.038 & 0.032 & 0.036 & 0.054 & 0.044 & 0.037 & 0.028 & 0.034 \\ \rowline
+$L$4 $d$32, 450 & 0.025 & 0.036 & 0.022 & 0.042 & 0.046 & 0.027 & 0.020 & 0.033 \\ \rowline
+$L$2 $d$32, 800 & 0.027 & 0.013 & 0.031 & 0.048 & 0.028 & 0.042 & 0.041 & 0.039 \\ \rowline
+$L$2 $d$128, 250 & 0.024 & 0.019 & 0.022 & 0.051 & 0.008 & 0.039 & 0.031 & 0.031 \\ \rowline
+$L$8 $d$32, 250 & 0.010 & 0.034 & 0.065 & 0.073 & 0.075 & 0.068 & 0.064 & 0.068 \\ \rowline
+$L$8 $d$32, loud, 150 & 0.066 & 0.052 & 0.082 & 0.091 & 0.091 & 0.096 & 0.086 & 0.088 \\ \rowline
+$L$4 $d$64, loud, 150 & 0.014 & -- & 0.030 & 0.028 & 0.033 & 0.027 & 0.021 & 0.009 \\ \rowline
+$L$2 $d$32, context 256 & 0.004 & -- & 0.018 & 0.012 & 0.015 & 0.019 & 0.016 & 0.011 \\ \rowline
+$L$2 $d$64, vocabulary 4,096 & 0.019 & 0.022 & 0.032 & 0.043 & 0.040 & 0.049 & 0.054 & 0.054 \\
+\midrule
+\textbf{Mean} & \textbf{0.025} & & \textbf{0.038} & \textbf{0.049} & \textbf{0.042} & \textbf{0.045} & \textbf{0.040} & \textbf{0.041} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Frozen table vs learned table over training} (4 layers, width 32, loss drop against no gate): at 150, 250, 350 and 450 steps the learned table gives 0.010, 0.017, 0.035 and 0.028, and the frozen fitted law gives 0.019, 0.048, 0.040 and 0.022. Used alone, the frozen table is a head start that learning catches up with. Added as an offset to the gate, the fitted law gives 0.042 at 450 steps, so the offset keeps its lead where the frozen table alone does not. A learnable table started at the fitted law never falls behind a table learned from zero (0.072, 0.035, 0.027 and 0.034 in four settings).
+
+\textbf{Reproducing.} \texttt{train.py} trains every model (flag \texttt{--wvbias} takes the offset table); \texttt{analysis/pf\_tables.py} builds the table from the training split; \texttt{analysis/make\_figs.py} draws the figures. Every run takes under 14 seconds on a laptop CPU.
+
+\end{document}

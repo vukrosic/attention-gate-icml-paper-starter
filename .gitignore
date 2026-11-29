@@ -1,0 +1,15 @@
+data/raw/
+data/v4096/*.bin
+runs/repro/
+results_repro.jsonl
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.fls
+paper/*.fdb_latexmk
+paper/main.pdf
+__pycache__/
+.DS_Store
+
+/results.jsonl
+/try.jsonl
